@@ -1,4 +1,7 @@
-name: Build APK from zip
+name: Build APK
+
+# Upload BrawlAuto.zip (the whole zip, not unpacked) to the root of the repository:
+# this workflow unpacks it by itself, runs the logic checks and builds the APK.
 
 on:
   push:
@@ -10,16 +13,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip the project
+      - name: Unpack the uploaded zip
         run: |
-          set -e
-          ZIP=$(ls *.zip | head -1)
-          echo "zip: $ZIP"
-          rm -rf _src && mkdir _src
-          unzip -q "$ZIP" -d _src
+          rm -rf _src
+          mkdir _src
+          ZIP=$(ls -t *.zip 2>/dev/null | head -1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Unpacking $ZIP"
+            unzip -q "$ZIP" -d _src
+          else
+            echo "No zip in the repository root: using the files of the repository itself"
+            git ls-files -z | grep -zv '^_src/' | xargs -0 -I{} cp --parents {} _src/ 2>/dev/null || true
+          fi
           SETTINGS=$(find _src -name settings.gradle -not -path '*/build/*' | head -1)
           [ -n "$SETTINGS" ] || { echo "settings.gradle not found inside the zip"; exit 1; }
-          echo "ROOT=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -29,22 +37,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-          cache-disabled: true
 
-      - name: Core flow test
-        working-directory: ${{ env.ROOT }}
-        run: gradle :core:flowTest --no-daemon
+      # logic checks on frames from the user's recordings: the whole path at 4 resolutions, real phone screens, a simulated arena
+      - name: Core tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle :core:flowTest :core:phoneTest :core:battleTest --no-daemon
 
       - name: Build debug APK
-        working-directory: ${{ env.ROOT }}
+        working-directory: ${{ env.PROJECT_DIR }}
         run: gradle :app:assembleDebug --no-daemon
-
-      - name: Collect APK
-        run: |
-          mkdir -p out
-          cp "$ROOT"/app/build/outputs/apk/debug/*.apk out/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BrawlAuto-debug-apk
-          path: out/*.apk
+          name: BrawlAuto-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          
